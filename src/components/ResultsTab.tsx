@@ -17,6 +17,11 @@ import {
   Heading,
   Box,
   Link,
+  Code,
+  Alert,
+  AlertIcon,
+  AlertTitle,
+  AlertDescription,
   Popover,
   PopoverTrigger,
   PopoverContent,
@@ -27,12 +32,12 @@ import {
 import { Info } from "lucide-react";
 import { FC, useMemo, useState } from "react";
 import { FileParameter } from "src/components/FileParameter";
-import { useAtom } from "jotai";
+import { useAtom, useAtomValue } from "jotai";
 import { bedAtom, vcfPathAtom, resultsMarkersAtom, markerSamplesMapAtom } from "src/jotai/execute";
-import { getSamplesAndMarkersMap, SampleValues } from "src/lib/vcf";
+import { osAtom } from "src/jotai/os";
+import { getSamplesAndMarkersMap, SampleValues, VcfMetadata } from "src/lib/vcf";
 import { getMarkersMap, Marker, parseBed } from "src/lib/bed";
 import { useReactTable, getCoreRowModel, flexRender, getPaginationRowModel } from "@tanstack/react-table";
-import { utils as xlsxUtils, writeFile } from "xlsx";
 import { useTranslation } from "react-i18next";
 import { ParentSize } from "@visx/responsive";
 import { Group } from "@visx/group";
@@ -40,13 +45,16 @@ import { scaleBand, scaleLinear } from "@visx/scale";
 import { AxisBottom, AxisLeft } from "@visx/axis";
 import { Bar, LinePath } from "@visx/shape";
 import { normalizeAllele } from "src/lib/allele";
+import { buildResultsExcelBuffer, ExcelProvenance } from "src/lib/excel";
 
-export const ResultsTab: FC<{ onFinish: () => void }> = ({ onFinish }) => {
+export const ResultsTab: FC<{ onFinish: () => void }> = () => {
   const [vcfPath, setVcfPath] = useAtom(vcfPathAtom);
   const [bedPath] = useAtom(bedAtom);
   const toast = useToast();
   const [markers, setMarkers] = useAtom(resultsMarkersAtom);
   const [markerSamplesMap, setMarkerSamplesMap] = useAtom(markerSamplesMapAtom);
+  const [provenance, setProvenance] = useState<ExcelProvenance | null>(null);
+  const os = useAtomValue(osAtom);
   const { t } = useTranslation();
 
   return (
@@ -68,7 +76,7 @@ export const ResultsTab: FC<{ onFinish: () => void }> = ({ onFinish }) => {
 
       <Button
         size="sm"
-        disabled={!vcfPath}
+        isDisabled={!vcfPath || !bedPath}
         onClick={async () => {
           if (!vcfPath) {
             toast({
@@ -76,44 +84,87 @@ export const ResultsTab: FC<{ onFinish: () => void }> = ({ onFinish }) => {
               status: "error",
             });
             return;
-          } else if (vcfPath.endsWith(".gz")) {
-            const result = await electron.extractGz(vcfPath);
-            if (result !== true) {
-              console.error(result);
-              toast({
-                title: t("errorExtractingVcfFile"),
-                description: result.toString(),
-                status: "error",
-              });
+          }
+          try {
+            const [bedContent, bedSha256, vcfData] = await Promise.all([
+              electron.readTextFile(bedPath),
+              electron.getFileSha256(bedPath),
+              electron.readVcfFile(vcfPath),
+            ]);
+            const parsedMarkers = parseBed(bedContent);
+            setMarkers(parsedMarkers);
+            const markersMap = getMarkersMap(parsedMarkers);
+            const result = getSamplesAndMarkersMap(vcfData.content, markersMap);
+            if (!result) {
               return;
             }
+            setMarkerSamplesMap(result.markerSamplesMap);
+            setProvenance({
+              appVersion: os.version,
+              bedPath,
+              bedSha256,
+              bedLoci: parsedMarkers.map((m) => m.name),
+              vcfPath,
+              vcfSha256: vcfData.sha256,
+              vcfLoci: result.vcfMarkers,
+              missingFromVcf: result.missingFromVcf,
+              vcfMeta: result.vcfMeta,
+            });
+          } catch (err) {
+            console.error(err);
+            toast({
+              title: t("errorExtractingVcfFile"),
+              description: err instanceof Error ? err.message : String(err),
+              status: "error",
+            });
           }
-          const bedContent = await electron.fs("readFileSync", [bedPath, { encoding: "utf8", flag: "r" }]);
-          const markers = parseBed(bedContent);
-          setMarkers(markers);
-          const markersMap = getMarkersMap(markers);
-          const vcfContent = await electron.fs("readFileSync", [
-            vcfPath.replace(".gz", ""),
-            { encoding: "utf8", flag: "r" },
-          ]);
-          const result = getSamplesAndMarkersMap(vcfContent, markersMap);
-          if (!result) {
-            return;
-          }
-          setMarkerSamplesMap(result.markerSamplesMap);
         }}
       >
         {t("start")}
       </Button>
-      {markerSamplesMap && <ResultsTable markers={markers} markerSamplesMap={markerSamplesMap} />}
+
+      {provenance && (
+        <Box borderWidth="1px" borderRadius="md" p={3} bg="gray.50" w="100%" fontSize="xs">
+          <VStack align="flex-start" spacing={1}>
+            <Text>
+              <strong>Analysed loci (BED):</strong> {provenance.bedLoci.length} ({provenance.vcfLoci.length} called in
+              VCF)
+            </Text>
+            <Text>
+              <strong>BED SHA-256:</strong> <Code fontSize="xs">{provenance.bedSha256}</Code>
+            </Text>
+            <Text>
+              <strong>VCF SHA-256:</strong> <Code fontSize="xs">{provenance.vcfSha256}</Code>
+            </Text>
+          </VStack>
+        </Box>
+      )}
+
+      {provenance && provenance.missingFromVcf.length > 0 && (
+        <Alert status="warning" fontSize="sm">
+          <AlertIcon />
+          <Box>
+            <AlertTitle>Uncalled BED loci ({provenance.missingFromVcf.length})</AlertTitle>
+            <AlertDescription>
+              The following loci from the BED file have no calls in the VCF and are marked as <strong>NC</strong>:{" "}
+              {provenance.missingFromVcf.join(", ")}
+            </AlertDescription>
+          </Box>
+        </Alert>
+      )}
+
+      {markerSamplesMap && Object.keys(markerSamplesMap).length > 0 && (
+        <ResultsTable markers={markers} markerSamplesMap={markerSamplesMap} provenance={provenance} />
+      )}
     </VStack>
   );
 };
 
 const ResultsTable: FC<{
   markers: Marker[];
-  markerSamplesMap: { [markerId: string]: { [sampleId: string]: SampleValues } };
-}> = ({ markers: markersFromProps, markerSamplesMap }) => {
+  markerSamplesMap: { [sampleId: string]: { [markerId: string]: SampleValues } };
+  provenance: ExcelProvenance | null;
+}> = ({ markers: markersFromProps, markerSamplesMap, provenance }) => {
   const [markerSearchTerm, setMarkerSearchTerm] = useState("");
   const [sampleSearchTerm, setSampleSearchTerm] = useState("");
   const [selectedColumns, setSelectedColumns] = useState<string[]>([
@@ -121,8 +172,6 @@ const ResultsTable: FC<{
     "gb",
     "q",
     "pq",
-    // "ref",
-    // "period",
     "allele1",
     "allele2",
     "dp",
@@ -133,57 +182,36 @@ const ResultsTable: FC<{
   const { t } = useTranslation();
 
   const columnDescriptions: { [key: string]: { title: string; desc: string } } = {
-    gt: {
-      title: "GT",
-      desc: t("gtDesc"),
-    },
-    gb: {
-      title: "GB",
-      desc: t("gbDesc"),
-    },
-    q: {
-      title: "Q",
-      desc: t("qDesc"),
-    },
-    pq: {
-      title: "PQ",
-      desc: t("pqDesc"),
-    },
-    dp: {
-      title: "DP",
-      desc: t("dpDesc"),
-    },
-    period: {
-      title: "PERIOD",
-      desc: t("periodDesc"),
-    },
-    ref: {
-      title: "Ref allele",
-      desc: t("refDesc"),
-    },
+    gt: { title: "GT", desc: t("gtDesc") },
+    gb: { title: "GB", desc: t("gbDesc") },
+    q: { title: "Q", desc: t("qDesc") },
+    pq: { title: "PQ", desc: t("pqDesc") },
+    dp: { title: "DP", desc: t("dpDesc") },
+    period: { title: "PERIOD", desc: t("periodDesc") },
+    ref: { title: "Ref allele", desc: t("refDesc") },
   };
 
   const { markers, data } = useMemo(() => {
-    // Get unique markers
+    // Include ALL BED markers in order, plus any extra markers present in the VCF
     const markerSet = new Set<string>();
-    Object.entries(markerSamplesMap).forEach(([_, markers]) => {
-      Object.keys(markers).forEach((marker) => markerSet.add(marker));
+    markersFromProps.forEach((m) => markerSet.add(m.name));
+    Object.values(markerSamplesMap).forEach((sampleMarkers) => {
+      Object.keys(sampleMarkers).forEach((marker) => markerSet.add(marker));
     });
     const markers = Array.from(markerSet).filter((marker) =>
       marker.toLowerCase().includes(markerSearchTerm.toLowerCase())
     );
 
-    // Transform data to have samples as rows and markers as columns
-    const rows: any[] = [];
+    const rows: Record<string, any>[] = [];
     Object.entries(markerSamplesMap).forEach(([sample, markerValues]) => {
-      // Skip if sample doesn't match search term
       if (!sample.toLowerCase().includes(sampleSearchTerm.toLowerCase())) {
         return;
       }
 
-      const row: any = { sample };
+      const row: Record<string, any> = { sample };
       markers.forEach((marker) => {
         const values = markerValues[marker];
+        const mk = markersFromProps.find((m) => m.name === marker);
         if (values) {
           if (selectedColumns.includes("gt")) {
             const [gt1, gt2] = values.gt?.split("|") || ["", ""];
@@ -197,18 +225,34 @@ const ResultsTable: FC<{
           }
           if (selectedColumns.includes("q")) row[`${marker}_q`] = values.q;
           if (selectedColumns.includes("pq")) row[`${marker}_pq`] = values.pq;
-          const mk = Object.values(markersFromProps).find((m) => m.name === marker);
           if (selectedColumns.includes("ref")) row[`${marker}_ref`] = mk?.refAllele;
           if (selectedColumns.includes("period")) row[`${marker}_period`] = mk?.period;
           if (selectedColumns.includes("allele1")) row[`${marker}_allele1`] = normalizeAllele(values.allele1, marker);
           if (selectedColumns.includes("allele2")) row[`${marker}_allele2`] = normalizeAllele(values.allele2, marker);
           if (selectedColumns.includes("dp")) row[`${marker}_dp`] = values.dp;
+        } else {
+          // Explicitly mark uncalled loci so they are never silently omitted
+          if (selectedColumns.includes("gt")) {
+            row[`${marker}_gt1`] = "NC";
+            row[`${marker}_gt2`] = "NC";
+          }
+          if (selectedColumns.includes("gb")) {
+            row[`${marker}_gb1`] = "NC";
+            row[`${marker}_gb2`] = "NC";
+          }
+          if (selectedColumns.includes("q")) row[`${marker}_q`] = "NC";
+          if (selectedColumns.includes("pq")) row[`${marker}_pq`] = "NC";
+          if (selectedColumns.includes("ref")) row[`${marker}_ref`] = mk?.refAllele ?? "";
+          if (selectedColumns.includes("period")) row[`${marker}_period`] = mk?.period ?? "";
+          if (selectedColumns.includes("allele1")) row[`${marker}_allele1`] = "NC";
+          if (selectedColumns.includes("allele2")) row[`${marker}_allele2`] = "NC";
+          if (selectedColumns.includes("dp")) row[`${marker}_dp`] = "NC";
         }
       });
       rows.push(row);
     });
     return { markers, data: rows };
-  }, [markerSamplesMap, markerSearchTerm, sampleSearchTerm, selectedColumns]);
+  }, [markersFromProps, markerSamplesMap, markerSearchTerm, sampleSearchTerm, selectedColumns]);
 
   const columns = useMemo(() => {
     const infoLabel = (
@@ -293,7 +337,7 @@ const ResultsTable: FC<{
     });
 
     return cols;
-  }, [markers, selectedColumns]);
+  }, [markers, selectedColumns, t]);
 
   const table = useReactTable({
     data,
@@ -319,62 +363,57 @@ const ResultsTable: FC<{
   });
 
   const handleExportToExcel = async () => {
-    const worksheet = xlsxUtils.json_to_sheet([]);
-    // Create first row with marker names
-    const firstRow = [""];
-    let colIndex = 1; // Start after sample column
-    markers.forEach((marker) => {
-      // Add marker name as first cell in the group
-      firstRow[colIndex] = marker;
-      // Fill remaining columns in group with empty strings
-      const extraCols = (selectedColumns.includes("gt") ? 1 : 0) + (selectedColumns.includes("gb") ? 1 : 0);
-      for (let i = 1; i < selectedColumns.length + extraCols; i++) {
-        firstRow[colIndex + i] = "";
-      }
-      colIndex += selectedColumns.length + extraCols;
-    });
-    xlsxUtils.sheet_add_json(worksheet, [firstRow], { skipHeader: true });
-    xlsxUtils.sheet_add_json(worksheet, data, { origin: 1 });
-    // Replace second row with column names
-    const secondRow = [t("sample")];
-    markers.forEach(() => {
-      selectedColumns.forEach((key) => {
-        if (key === "gt") {
-          secondRow.push(t("gt1"));
-          secondRow.push(t("gt2"));
-        } else if (key === "gb") {
-          secondRow.push(t("gb1"));
-          secondRow.push(t("gb2"));
-        } else if (key === "q") {
-          secondRow.push(t("q"));
-        } else if (key === "pq") {
-          secondRow.push(t("pq"));
-        } else if (key === "ref") {
-          secondRow.push(t("refAllele"));
-        } else if (key === "period") {
-          secondRow.push(t("period"));
-        } else if (key === "allele1") {
-          secondRow.push(t("allele1"));
-        } else if (key === "allele2") {
-          secondRow.push(t("allele2"));
-        } else if (key === "dp") {
-          secondRow.push(t("dp"));
+    const buffer = await buildResultsExcelBuffer({
+      sheetName: t("results"),
+      sampleHeader: t("sample"),
+      markers,
+      getSubColumns: (marker) => {
+        const cols: { accessorKey: string; header: string }[] = [];
+        for (const key of selectedColumns) {
+          if (key === "gt") {
+            cols.push({ accessorKey: `${marker}_gt1`, header: t("gt1") });
+            cols.push({ accessorKey: `${marker}_gt2`, header: t("gt2") });
+          } else if (key === "gb") {
+            cols.push({ accessorKey: `${marker}_gb1`, header: t("gb1") });
+            cols.push({ accessorKey: `${marker}_gb2`, header: t("gb2") });
+          } else if (key === "q") {
+            cols.push({ accessorKey: `${marker}_q`, header: t("q") });
+          } else if (key === "pq") {
+            cols.push({ accessorKey: `${marker}_pq`, header: t("pq") });
+          } else if (key === "ref") {
+            cols.push({ accessorKey: `${marker}_ref`, header: t("refAllele") });
+          } else if (key === "period") {
+            cols.push({ accessorKey: `${marker}_period`, header: t("period") });
+          } else if (key === "allele1") {
+            cols.push({ accessorKey: `${marker}_allele1`, header: t("allele1") });
+          } else if (key === "allele2") {
+            cols.push({ accessorKey: `${marker}_allele2`, header: t("allele2") });
+          } else if (key === "dp") {
+            cols.push({ accessorKey: `${marker}_dp`, header: t("dp") });
+          }
         }
-      });
+        return cols;
+      },
+      rows: data,
+      provenance: provenance ?? {
+        appVersion: "unknown",
+        bedPath: "",
+        bedSha256: "",
+        bedLoci: markersFromProps.map((m) => m.name),
+        vcfPath: "",
+        vcfSha256: "",
+        vcfLoci: markers,
+        missingFromVcf: [],
+      },
     });
-    xlsxUtils.sheet_add_json(worksheet, [secondRow], { skipHeader: true, origin: "A2" });
 
-    const workbook = xlsxUtils.book_new();
-    xlsxUtils.book_append_sheet(workbook, worksheet, t("results"));
-    writeFile(workbook, "results.xlsx");
+    await electron.saveExcelFile({ data: buffer, defaultPath: "results.xlsx" });
   };
 
-  // Find the marker to use for per-sample visualizations
   const selectedMarkerForCharts = useMemo(() => {
     return markers[0] || null;
   }, [markers]);
 
-  // Build data for charts when a sample is selected and a marker is available
   const chartValues = useMemo(() => {
     if (!selectedSample || !selectedMarkerForCharts) return null as any;
     const values = (markerSamplesMap[selectedSample] || {})[selectedMarkerForCharts];
@@ -599,12 +638,10 @@ const Electropherogram: FC<{
   const xScale = scaleLinear<number>({ domain: [xMin, xMax], range: [0, innerWidth] });
   const yScale = scaleLinear<number>({ domain: [0, Math.max(1, dp) * 1.2], range: [innerHeight, 0] });
 
-  // Generate integer tick values for the x-axis
   const minTick = Math.ceil(xMin);
   const maxTick = Math.floor(xMax);
   const integerTicks = Array.from({ length: maxTick - minTick + 1 }, (_, i) => minTick + i);
 
-  // Add a1 and a2 if they are not integers
   const tickValues = [...integerTicks];
   if (!Number.isInteger(a1)) {
     tickValues.push(a1);
@@ -613,11 +650,9 @@ const Electropherogram: FC<{
     tickValues.push(a2);
   }
 
-  // Sort and remove duplicates
   const sortedTickValues = Array.from(new Set(tickValues)).sort((a, b) => a - b);
 
-  // Build a smooth curve by summing two gaussians centered at a1 and a2
-  const sigma = 0.08; // controls peak width
+  const sigma = 0.08;
   const points: { x: number; y: number }[] = [];
   const steps = 240;
   const effectiveDp = a1 !== a2 ? dp / 2 : dp;
@@ -625,7 +660,7 @@ const Electropherogram: FC<{
     const x = xMin + ((xMax - xMin) * i) / steps;
     const y1 = effectiveDp * Math.exp(-((x - a1) * (x - a1)) / (2 * sigma * sigma));
     const y2 = effectiveDp * Math.exp(-((x - a2) * (x - a2)) / (2 * sigma * sigma));
-    const y = Math.max(y1, y2); // show two peaks with same max height
+    const y = Math.max(y1, y2);
     points.push({ x, y });
   }
 
@@ -667,14 +702,12 @@ const PerSampleHistogram: FC<{
   const innerWidth = Math.max(0, width - margin.left - margin.right);
   const innerHeight = Math.max(0, height - margin.top - margin.bottom);
 
-  // Build x domain with one before min and one after max
   const domainNumbers = Array.from(new Set([xMin, a1, a2, xMax])).sort((aa, bb) => aa - bb);
   const domain = domainNumbers.map((v) => v.toFixed(1));
 
   const xScale = scaleBand<string>({ domain, range: [0, innerWidth], padding: 0.25 });
   const yScale = scaleLinear<number>({ domain: [0, Math.max(1, dp) * 1.2], range: [innerHeight, 0] });
 
-  // Create bars only for unique allele values
   const uniqueAlleles = a1 === a2 ? [a1] : [a1, a2];
   const bars = uniqueAlleles.map((allele, index) => ({
     key: `${allele.toFixed(1)}-${index}`,

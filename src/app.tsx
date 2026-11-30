@@ -9,6 +9,8 @@ import {
   Link,
   HStack,
   Text,
+  Checkbox,
+  Tooltip,
   useDisclosure,
 } from "@chakra-ui/react";
 import { useEffect, useState } from "react";
@@ -28,6 +30,7 @@ import { useAtom } from "jotai";
 import { showIsoallelesTabAtom } from "src/jotai/execute";
 import { DeveloperOptionsModal } from "src/components/DeveloperOptionsModal";
 import ErrorBoundary from "src/components/ErrorBoundary";
+import { setSentryRendererEnabled } from "src/lib/sentry-renderer";
 
 export default function App() {
   const { initialized } = useInitI18n();
@@ -43,12 +46,16 @@ const AppComponent = () => {
   const [tabIndex, setTabIndex] = useState(0);
   const { t } = useTranslation();
   const [showIsoallelesTab, setShowIsoallelesTab] = useAtom(showIsoallelesTabAtom);
+  const [telemetryEnabled, setTelemetryEnabled] = useState(true);
   const { isOpen, onOpen, onClose } = useDisclosure();
+
+  useEffect(() => {
+    electron.getTelemetryEnabled().then(setTelemetryEnabled).catch(() => {});
+  }, []);
 
   useEffect(() => {
     const off = electron.on("toggle-hidden-menu", () => onOpen());
     return () => {
-      // @ts-ignore electron.on returns an unsubscribe when our preload wraps it, else noop
       off?.();
     };
   }, [onOpen]);
@@ -58,6 +65,12 @@ const AppComponent = () => {
       setTabIndex(4);
     }
   }, [showIsoallelesTab, tabIndex]);
+
+  const handleToggleTelemetry = async (checked: boolean) => {
+    const updated = await electron.setTelemetryEnabled(checked);
+    setTelemetryEnabled(updated);
+    await setSentryRendererEnabled(updated);
+  };
 
   return (
     <ChakraProvider theme={theme}>
@@ -114,8 +127,10 @@ const AppComponent = () => {
         onClose={onClose}
         showIsoallelesTab={showIsoallelesTab}
         onToggleIsoalleles={(checked) => setShowIsoallelesTab(checked)}
+        telemetryEnabled={telemetryEnabled}
+        onToggleTelemetry={handleToggleTelemetry}
       />
-      <HStack id="footer" bg="gray.100" px="4" py="2" justifyContent="center">
+      <HStack id="footer" bg="gray.100" px="4" py="2" justifyContent="center" spacing={3}>
         <Link href="https://github.com/tfwillems/HipSTR" target="_blank" fontSize="small">
           GitHub
         </Link>
@@ -123,6 +138,18 @@ const AppComponent = () => {
         <Link href="https://pmc.ncbi.nlm.nih.gov/articles/PMC5482724/" target="_blank" fontSize="small">
           {t("paper")}
         </Link>
+        <Text>•</Text>
+        <Tooltip label={t("crashReportingTooltip")} hasArrow>
+          <span>
+            <Checkbox
+              size="sm"
+              isChecked={telemetryEnabled}
+              onChange={(e) => handleToggleTelemetry(e.target.checked)}
+            >
+              <Text fontSize="small">{t("crashReporting")}</Text>
+            </Checkbox>
+          </span>
+        </Tooltip>
       </HStack>
     </ChakraProvider>
   );

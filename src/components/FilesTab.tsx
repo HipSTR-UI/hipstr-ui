@@ -13,28 +13,12 @@ import {
   Td,
   Text,
 } from "@chakra-ui/react";
-import { OpenDialogReturnValue } from "electron";
 import { useAtom } from "jotai";
 import { FC } from "react";
 import { useTranslation } from "react-i18next";
 import { filesAtom } from "src/jotai/execute";
 import { formatFileSize } from "src/lib/file";
 import { useSentry } from "src/hooks/useSentry";
-
-async function getFilesFromPath(path: string) {
-  let result: string[] = [];
-  if (await electron.isFolder(path)) {
-    const files = await electron.getFilesFromFolder(path);
-    for (const p of files) {
-      const fPath = `${path}/${p}`;
-      const list = await getFilesFromPath(fPath);
-      result = result.concat(list);
-    }
-  } else {
-    result.push(path);
-  }
-  return result;
-}
 
 export const FilesTab: FC<{ onFinish: () => void }> = ({ onFinish }) => {
   const toast = useToast();
@@ -54,32 +38,21 @@ export const FilesTab: FC<{ onFinish: () => void }> = ({ onFinish }) => {
             try {
               setTag("action", "file-selection");
 
-              const dialogConfig = {
+              const result = await electron.selectInputFiles({
                 title: t("selectFilesOrFolder"),
                 buttonLabel: t("select"),
-                properties: ["openFile", "multiSelections", "openDirectory"],
-              };
-              const result = (await electron.dialog("showOpenDialog", dialogConfig)) as OpenDialogReturnValue;
+              });
               if (result.canceled) {
                 return;
               }
-              let fileList: { path: string; size: number }[] = [];
-              for (const filePath of result.filePaths) {
-                for (const file of await getFilesFromPath(filePath)) {
-                  const stats = await electron.fs("statSync", [file]);
-                  fileList.push({ path: file, size: stats.size });
-                }
-              }
-              // filter for valid files
-              fileList = fileList.filter((file) => /\.(bam|cram)$/i.test(file.path));
-              if (fileList.length < 1) {
+              if (result.files.length < 1) {
                 toast({
                   title: t("noFilesWithBamCramExtensionFound"),
                   status: "error",
                 });
                 return;
               }
-              setFiles(fileList);
+              setFiles(result.files);
             } catch (error) {
               captureError(error as Error, {
                 component: "FilesTab",

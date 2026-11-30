@@ -1,23 +1,34 @@
-import { Table, Tbody, Td, Th, Thead, Tr, useToast, VStack, Text, Button } from "@chakra-ui/react";
+import { Table, Tbody, Td, Th, Thead, Tr, useToast, VStack, Text, Button, Code } from "@chakra-ui/react";
 import { useAtom } from "jotai";
 import { FC, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FileParameter } from "src/components/FileParameter";
 import { bedAtom } from "src/jotai/execute";
+import { Marker, parseBed } from "src/lib/bed";
 
 export const BedTab: FC<{ onFinish: () => void }> = ({ onFinish }) => {
   const toast = useToast();
   const [bed, setBed] = useAtom(bedAtom);
-  const [bedContent, setBedContent] = useState<string[]>([]);
+  const [markers, setMarkers] = useState<Marker[]>([]);
+  const [bedSha256, setBedSha256] = useState<string>("");
   const { t } = useTranslation();
 
   useEffect(() => {
     if (!bed) {
+      setMarkers([]);
+      setBedSha256("");
       return;
     }
     (async () => {
-      const content = await electron.fs("readFileSync", [bed, "utf8"]);
-      setBedContent(content.split("\n"));
+      try {
+        const [content, sha256] = await Promise.all([electron.readTextFile(bed), electron.getFileSha256(bed)]);
+        setMarkers(parseBed(content));
+        setBedSha256(sha256);
+      } catch (err) {
+        console.error("Failed to read BED file:", err);
+        setMarkers([]);
+        setBedSha256("");
+      }
     })();
   }, [bed]);
 
@@ -38,9 +49,16 @@ export const BedTab: FC<{ onFinish: () => void }> = ({ onFinish }) => {
         }}
       />
       {bed && (
-        <Text fontWeight="bold">
-          {bedContent.length} {t("markersFound")}
-        </Text>
+        <VStack alignItems="flex-start" spacing={1}>
+          <Text fontWeight="bold">
+            {markers.length} {t("markersFound")}
+          </Text>
+          {bedSha256 && (
+            <Text fontSize="xs" color="gray.600">
+              SHA-256: <Code fontSize="xs">{bedSha256}</Code>
+            </Text>
+          )}
+        </VStack>
       )}
       {bed && (
         <Table size="sm" variant="simple" mt={4}>
@@ -55,20 +73,16 @@ export const BedTab: FC<{ onFinish: () => void }> = ({ onFinish }) => {
             </Tr>
           </Thead>
           <Tbody>
-            {bedContent.map((line, i) => {
-              if (!line.trim()) return null;
-              const [chrom, start, end, period, refAllele, name] = line.split("\t");
-              return (
-                <Tr key={i}>
-                  <Td>{chrom}</Td>
-                  <Td>{start}</Td>
-                  <Td>{end}</Td>
-                  <Td>{period}</Td>
-                  <Td>{refAllele}</Td>
-                  <Td>{name}</Td>
-                </Tr>
-              );
-            })}
+            {markers.map((marker, i) => (
+              <Tr key={`${marker.name}-${i}`}>
+                <Td>{marker.chrom}</Td>
+                <Td>{marker.start}</Td>
+                <Td>{marker.end}</Td>
+                <Td>{marker.period}</Td>
+                <Td>{marker.refAllele}</Td>
+                <Td>{marker.name}</Td>
+              </Tr>
+            ))}
           </Tbody>
         </Table>
       )}

@@ -11,7 +11,6 @@ import {
   AlertTitle,
   HStack,
 } from "@chakra-ui/react";
-import { SaveDialogReturnValue } from "electron";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { FC, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -33,23 +32,20 @@ export const ExecutionTab: FC<{ onFinish: () => void }> = ({ onFinish }) => {
   const [fasta] = useAtom(fastaAtom);
   const [bed] = useAtom(bedAtom);
   const files = useAtomValue(filesAtom);
-  const outRef = useRef(null);
+  const outRef = useRef<HTMLDivElement | null>(null);
   const os = useAtomValue(osAtom);
   const params = useAtomValue(paramsAtom);
   const tempPath = useGetPath("temp");
   const pathSep = usePathSeparator();
   const setVcfPath = useSetAtom(vcfPathAtom);
-  const strVcfPath = `${tempPath}${pathSep}str_calls.vcf.gz`;
+  const strVcfPath = tempPath ? `${tempPath}${pathSep}str_calls.vcf.gz` : "";
 
   useEffect(() => {
-    if (!strVcfPath) {
-      return;
-    }
-    electron.on("main-to-render", (result: string | { exitCode: number }) => {
+    const off = electron.on("hipstr-output", (result: string | { exitCode: number; vcfPath?: string }) => {
       if (typeof result === "string") {
         setCmdOut((prev) => `${prev}\n${result}`);
         setTimeout(() => {
-          outRef.current.scrollTo({ top: outRef.current.scrollHeight, left: 0 }); //, behavior: "smooth"
+          outRef.current?.scrollTo({ top: outRef.current.scrollHeight, left: 0 });
         }, 1);
       } else {
         if (result.exitCode && result.exitCode !== 0) {
@@ -58,26 +54,31 @@ export const ExecutionTab: FC<{ onFinish: () => void }> = ({ onFinish }) => {
             status: "error",
           });
         }
-        setVcfPath(strVcfPath);
+        setVcfPath(result.vcfPath || strVcfPath);
         setStatus("finished");
       }
     });
-  }, [strVcfPath]);
+    return () => {
+      off?.();
+    };
+  }, [strVcfPath, setVcfPath, toast, t]);
 
+  const bamPaths = (files as { path: string }[]).map((file) => file.path);
+
+  // Display-only preview of the HipSTR invocation (actual execution uses argument arrays with shell: false)
   const allParams: Record<string, string | boolean | string[]> = {
     fasta,
     regions: bed,
     "str-vcf": strVcfPath,
     ...params,
-    bams: files.map((file: { path: string }) => file.path),
+    bams: bamPaths,
   };
 
   const formattedParams = Object.entries(allParams)
     .map(([name, value]) => {
       let valueStr = "";
       if (value && value !== true) {
-        // The bam list is a single comma-separated argument, so it is quoted as a whole.
-        valueStr = ` ${quoteArg(Array.isArray(value) ? value.join(`,`) : `${value}`, os.platform)}`;
+        valueStr = ` ${quoteArg(Array.isArray(value) ? value.join(",") : `${value}`, os.platform)}`;
       }
       const separator = os.platform === "win32" ? " " : ` \\\n${spaces}`;
       return `${separator}--${name}${valueStr}`;
@@ -90,20 +91,12 @@ export const ExecutionTab: FC<{ onFinish: () => void }> = ({ onFinish }) => {
     "binaries",
     "hipstr",
     `${os.platform}-${os.arch}`,
-    "HipSTR"
+    os.platform === "win32" ? "HipSTR.exe" : "HipSTR"
   );
   const cmdStr = `${quoteArg(hipstrPath, os.platform)}${formattedParams}`;
-  const samtoolsPath = joinPath(
-    pathSep,
-    os.resourcesPath,
-    "binaries",
-    "samtools",
-    `${os.platform}-${os.arch}`,
-    "samtools"
-  );
 
   const osSupported = SUPPORTED_PLATFORM_ARCHS.includes(`${os.platform}-${os.arch}`);
-  const validParameters = osSupported && !!fasta && !!bed;
+  const validParameters = osSupported && !!fasta && !!bed && bamPaths.length > 0;
   return (
     <VStack gap="2" alignItems="flex-start" pb="4">
       <Heading as="h3" size="sm">
@@ -147,24 +140,41 @@ export const ExecutionTab: FC<{ onFinish: () => void }> = ({ onFinish }) => {
             setCmdOut("");
             setStatus("executing");
             // Check fasta index
-            if (!(await hasIndexFile(fasta))) {
+            if (!(await electron.hasIndexFile(fasta))) {
               setIndexesOut((prev) => `${prev}\n${t("fastaIndexNotFoundCreating")}`);
-              if (!(await createIndexFile(samtoolsPath, fasta, os.platform))) {
+              const res = await electron.indexFile(fasta);
+              if (!res.ok) {
                 setIndexesOut((prev) => `${prev}\n${t("couldNotCreateIndexFileSkipping")}`);
               }
             }
-            // Check files index
-            for (const file of files as { path: string }[]) {
-              if (!(await hasIndexFile(file.path))) {
-                setIndexesOut((prev) => `${prev}\n${file.path} ${t("indexNotFoundCreating")}`);
-                if (!(await createIndexFile(samtoolsPath, file.path, os.platform))) {
+            // Check sample alignment indexes
+            for (const bamPath of bamPaths) {
+              if (!(await electron.hasIndexFile(bamPath))) {
+                setIndexesOut((prev) => `${prev}\n${bamPath} ${t("indexNotFoundCreating")}`);
+                const res = await electron.indexFile(bamPath);
+                if (!res.ok) {
                   setIndexesOut((prev) => `${prev}\n${t("couldNotCreateIndexFileSkipping")}`);
                 }
               }
             }
             setCmdOut((prev) => `${prev ? "\n" : ""}${cmdStr}`);
-            // Execute HipSTR
-            await electron.invoke("execute", { command: cmdStr, logToFile: true });
+            // Execute HipSTR directly via fixed IPC handler (shell: false)
+            try {
+              await electron.runHipstr({
+                fasta,
+                bed,
+                bams: bamPaths,
+                params,
+              });
+            } catch (err) {
+              console.error(err);
+              toast({
+                title: t("commandExecutionFailed"),
+                description: err instanceof Error ? err.message : String(err),
+                status: "error",
+              });
+              setStatus("idle");
+            }
           }}
         >
           {t("execute")}
@@ -174,17 +184,8 @@ export const ExecutionTab: FC<{ onFinish: () => void }> = ({ onFinish }) => {
           ml={2}
           isDisabled={status !== "finished"}
           onClick={async () => {
-            const result: SaveDialogReturnValue = await electron.dialog("showSaveDialog", {
-              filters: [{ name: "Log files", extensions: ["txt"] }],
-              defaultPath: "hipstr-log.txt",
-            });
-
-            if (result.canceled || !result.filePath) {
-              return;
-            }
-
             try {
-              await electron.fs("copyFileSync", [`${tempPath}/log.txt`, result.filePath]);
+              await electron.saveLastLog();
             } catch (err) {
               console.error(err);
               alert(t("failedToSaveLogFile"));
@@ -198,17 +199,8 @@ export const ExecutionTab: FC<{ onFinish: () => void }> = ({ onFinish }) => {
           ml={2}
           isDisabled={status !== "finished"}
           onClick={async () => {
-            const result: SaveDialogReturnValue = await electron.dialog("showSaveDialog", {
-              filters: [{ name: t("vcfFiles"), extensions: ["vcf.gz"] }],
-              defaultPath: "str_calls.vcf.gz",
-            });
-
-            if (result.canceled || !result.filePath) {
-              return;
-            }
-
             try {
-              await electron.fs("copyFileSync", [strVcfPath, result.filePath]);
+              await electron.saveLastVcf(t("vcfFiles"));
             } catch (err) {
               console.error(err);
               alert(t("failedToSaveVcfFile"));
@@ -224,28 +216,3 @@ export const ExecutionTab: FC<{ onFinish: () => void }> = ({ onFinish }) => {
     </VStack>
   );
 };
-
-async function createIndexFile(samtoolsPath: string, path: string, platform: string) {
-  try {
-    await electron.execSync(`${quoteArg(samtoolsPath, platform)} index ${quoteArg(path, platform)}`);
-    return true;
-  } catch (ex) {
-    alert(`${ex}`);
-    console.error(ex);
-    return false;
-  }
-}
-
-async function hasIndexFile(path: string) {
-  return await electron.fs("existsSync", [`${path}.${getIndexExtension(path)}`]);
-}
-
-function getIndexExtension(path: string) {
-  if (path.endsWith(".bam")) {
-    return "bai";
-  } else if (path.endsWith(".fa")) {
-    return "fai";
-  } else if (path.endsWith(".cram")) {
-    return "crai";
-  }
-}

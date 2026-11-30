@@ -1,13 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 export const usePathSeparator = () => {
   const [sep, setSep] = useState("/");
 
-  useState(() => {
+  useEffect(() => {
     (async () => {
-      setSep(await electron.getPathSep());
+      const info = await electron.getPlatformInfo();
+      setSep(info.pathSep);
     })();
-  });
+  }, []);
 
   return sep;
 };

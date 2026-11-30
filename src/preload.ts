@@ -1,30 +1,62 @@
-// Disable no-unused-vars, broken for spread args
-/* eslint no-unused-vars: off */
 import { contextBridge, ipcRenderer } from "electron";
-import { GetPathName } from "src/types/getPath";
+
+export type PlatformInfo = {
+  arch: string;
+  platform: string;
+  pathSep: string;
+  resourcesPath: string;
+  tempPath: string;
+  version: string;
+  env: "development" | "production";
+};
+
+export type RunHipstrRequest = {
+  fasta: string;
+  bed: string;
+  bams: string[];
+  params: Record<string, string | number | boolean>;
+};
+
+const ALLOWED_ON_CHANNELS = new Set(["hipstr-output", "toggle-hidden-menu"]);
 
 const electronHandler = {
-  dialog: (method: string, config: object) => ipcRenderer.invoke("dialog", method, config),
-  isFolder: (path: string) => ipcRenderer.invoke("isFolder", path),
-  getFilesFromFolder: (path: string) => ipcRenderer.invoke("getFilesFromFolder", path),
-  fs: (method: string, params: any[]) => ipcRenderer.invoke("fs", method, params),
-  path: (method: string, param: string) => ipcRenderer.invoke("path", method, param),
-  os: (method: string, param: string) => ipcRenderer.invoke("os", method, param),
-  process: (method: string, param: string) => ipcRenderer.invoke("process", method, param),
-  getPathSep: () => ipcRenderer.invoke("getPathSep"),
-  dirName: () => ipcRenderer.invoke("dirName"),
-  execSync: (command: string) => ipcRenderer.invoke("execSync", command),
-  getPath: (name: GetPathName) => ipcRenderer.invoke("getPath", name),
-  extractGz: (path: string) => ipcRenderer.invoke("extractGz", path),
-  appInfo: () => ipcRenderer.invoke("appInfo"),
-  on: (channel: string, listener: (...args: any[]) => void) => {
+  getPlatformInfo: (): Promise<PlatformInfo> => ipcRenderer.invoke("getPlatformInfo"),
+  getTelemetryEnabled: (): Promise<boolean> => ipcRenderer.invoke("getTelemetryEnabled"),
+  setTelemetryEnabled: (enabled: boolean): Promise<boolean> => ipcRenderer.invoke("setTelemetryEnabled", enabled),
+  selectInputFiles: (options: {
+    title: string;
+    buttonLabel: string;
+  }): Promise<{ canceled: boolean; files: { path: string; size: number }[] }> =>
+    ipcRenderer.invoke("selectInputFiles", options),
+  selectFile: (options: {
+    title?: string;
+    buttonLabel?: string;
+    properties?: Array<"openFile" | "openDirectory">;
+  }): Promise<{ canceled: boolean; filePaths: string[] }> => ipcRenderer.invoke("selectFile", options),
+  readTextFile: (filePath: string): Promise<string> => ipcRenderer.invoke("readTextFile", filePath),
+  readVcfFile: (filePath: string): Promise<{ content: string; sha256: string }> =>
+    ipcRenderer.invoke("readVcfFile", filePath),
+  getFileSha256: (filePath: string): Promise<string> => ipcRenderer.invoke("getFileSha256", filePath),
+  hasIndexFile: (filePath: string): Promise<boolean> => ipcRenderer.invoke("hasIndexFile", filePath),
+  indexFile: (filePath: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke("indexFile", filePath),
+  runHipstr: (req: RunHipstrRequest): Promise<{ vcfPath: string }> => ipcRenderer.invoke("runHipstr", req),
+  saveLastLog: (): Promise<{ canceled: boolean; filePath?: string }> => ipcRenderer.invoke("saveLastLog"),
+  saveLastVcf: (vcfFilterName?: string): Promise<{ canceled: boolean; filePath?: string }> =>
+    ipcRenderer.invoke("saveLastVcf", vcfFilterName),
+  saveExcelFile: (options: {
+    data: Uint8Array;
+    defaultPath: string;
+  }): Promise<{ canceled: boolean; filePath?: string }> => ipcRenderer.invoke("saveExcelFile", options),
+  on: (channel: "hipstr-output" | "toggle-hidden-menu", listener: (...args: any[]) => void) => {
+    if (!ALLOWED_ON_CHANNELS.has(channel)) {
+      throw new Error(`Unsupported IPC channel: ${channel}`);
+    }
     const subscription = (_event: Electron.IpcRendererEvent, ...args: any[]) => listener(...args);
     ipcRenderer.on(channel, subscription);
     return () => ipcRenderer.removeListener(channel, subscription);
   },
-  invoke: (method: string, params: any[]) => ipcRenderer.invoke(method, params),
 };
 
 contextBridge.exposeInMainWorld("electron", electronHandler);
 
-export type DialogHandler = typeof electronHandler;
+export type ElectronHandler = typeof electronHandler;

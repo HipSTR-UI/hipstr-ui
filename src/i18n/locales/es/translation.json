@@ -87,5 +87,7 @@
   "pqDesc": "Probabilidad posterior del genotipo acoplado reportado por HipSTR.",
   "dpDesc": "Profundidad total de secuenciación a nivel de locus reportada por HipSTR.",
   "periodDesc": "Longitud (en pares de bases) del motivo de repetición STR (p. ej., 4 para tetranucleótidos).",
-  "refDesc": "Secuencia del alelo de referencia definida en el genoma FASTA usado para alineación (p. ej., GRCh38). Usado como línea base para calcular diferencias relativas de alelos."
+  "refDesc": "Secuencia del alelo de referencia definida en el genoma FASTA usado para alineación (p. ej., GRCh38). Usado como línea base para calcular diferencias relativas de alelos.",
+  "crashReporting": "Reporte de errores",
+  "crashReportingTooltip": "Enviar reportes de errores anonimizados (sin rutas de archivos ni datos de muestras). Desmarca para desactivar en uso forense/offline."
 }

@@ -13,49 +13,94 @@ export type SampleValues = {
   seq2: string;
 };
 
-export function getSamplesAndMarkersMap(vcfContent: string, markersMap: { [markerId: string]: Marker }) {
+export type VcfMetadata = {
+  command?: string;
+  reference?: string;
+};
+
+export type ParsedVcfResult = {
+  samples: string[];
+  markerSamplesMap: {
+    [sampleId: string]: {
+      [markerId: string]: SampleValues;
+    };
+  };
+  vcfMeta: VcfMetadata;
+  vcfMarkers: string[];
+  missingFromVcf: string[];
+  missingFromBed: string[];
+};
+
+export function getSamplesAndMarkersMap(
+  vcfContent: string,
+  markersMap: { [markerId: string]: Marker }
+): ParsedVcfResult | null {
   const markerSamplesMap: {
     [sampleId: string]: {
       [markerId: string]: SampleValues;
     };
   } = {};
-  const lines = vcfContent.split("\n");
+  const lines = vcfContent.split(/\r?\n/);
   let samples: string[] = [];
+  const vcfMeta: VcfMetadata = {};
+  const vcfMarkers: string[] = [];
 
   try {
-    let vcfMarkers = [];
     let isAfterChrom = false;
     for (const line of lines) {
-      if (line.startsWith("#CHROM")) {
+      if (!line.trim()) {
+        continue;
+      }
+      if (line.startsWith("##command=")) {
+        vcfMeta.command = line.slice("##command=".length);
+      } else if (line.startsWith("##reference=")) {
+        vcfMeta.reference = line.slice("##reference=".length);
+      } else if (line.startsWith("#CHROM")) {
         samples = line.split("\t").slice(9);
         samples.forEach((sample) => {
           markerSamplesMap[sample] = {};
         });
         isAfterChrom = true;
-      } else if (isAfterChrom) {
-        vcfMarkers.push(line.split("\t")[2]);
+      } else if (isAfterChrom && !line.startsWith("#")) {
+        const markerId = line.split("\t")[2];
+        if (markerId) {
+          vcfMarkers.push(markerId);
+        }
       }
     }
 
-    const areResultMarkersSameAsBed = vcfMarkers.length === Object.keys(markersMap).length;
-    if (
-      !areResultMarkersSameAsBed &&
-      !confirm(
-        `The result file markers are not the same as the bed file.\nBED: ${Object.keys(markersMap).length}\nVCF: ${
-          vcfMarkers.length
-        }\n\nDo you want to continue?`
-      )
-    ) {
-      return null;
+    const bedMarkerNames = Object.keys(markersMap);
+    const bedMarkerSet = new Set(bedMarkerNames);
+    const vcfMarkerSet = new Set(vcfMarkers);
+
+    const missingFromVcf = bedMarkerNames.filter((m) => !vcfMarkerSet.has(m));
+    const missingFromBed = vcfMarkers.filter((m) => !bedMarkerSet.has(m));
+
+    if (missingFromVcf.length > 0 || missingFromBed.length > 0) {
+      const details: string[] = [
+        `The VCF loci do not exactly match the BED file.`,
+        `BED loci: ${bedMarkerNames.length} | VCF loci: ${vcfMarkers.length}`,
+      ];
+      if (missingFromVcf.length > 0) {
+        details.push(`In BED but missing from VCF (${missingFromVcf.length}): ${missingFromVcf.join(", ")}`);
+      }
+      if (missingFromBed.length > 0) {
+        details.push(`In VCF but missing from BED (${missingFromBed.length}): ${missingFromBed.join(", ")}`);
+      }
+      details.push("", "Do you want to continue?");
+
+      if (!confirm(details.join("\n"))) {
+        return null;
+      }
     }
 
     for (const line of lines) {
-      if (line.startsWith("#")) {
+      if (!line.trim() || line.startsWith("#")) {
         continue;
       }
 
       try {
-        const [chrom, pos, id, ref, alt, qual, filter, info, format, ...values] = line.split("\t");
+        const [, , id, ref, alt, , , , format, ...values] = line.split("\t");
         const altList = alt?.split(",");
 
         values.forEach((sampleValues, index) => {
@@ -71,7 +116,6 @@ export function getSamplesAndMarkersMap(vcfContent: string, markersMap: { [marke
             const [gt, gb, q, pq, dp] = sampleValues.split(":");
             const [bp1, bp2] = gb ? gb.split("|") : [];
 
-            // Add error handling for missing markers
             if (!markersMap[id]) {
               console.warn(`Marker ${id} not found in markers map`);
               return;
@@ -101,13 +145,11 @@ export function getSamplesAndMarkersMap(vcfContent: string, markersMap: { [marke
               seq2,
             };
           } catch (error) {
-            console.error(`Error processing sample values for line: ${line}`, error);
-            // Continue processing other samples
+            console.error(`Error processing sample values for marker ${id}:`, error);
           }
         });
       } catch (error) {
-        console.error(`Error processing VCF line: ${line}`, error);
-        // Continue processing other lines
+        console.error("Error processing VCF record:", error);
       }
     }
   } catch (error) {
@@ -115,8 +157,16 @@ export function getSamplesAndMarkersMap(vcfContent: string, markersMap: { [marke
     throw error;
   }
 
+  const bedMarkerNames = Object.keys(markersMap);
+  const vcfMarkerSet = new Set(vcfMarkers);
+  const bedMarkerSet = new Set(bedMarkerNames);
+
   return {
     samples,
     markerSamplesMap,
+    vcfMeta,
+    vcfMarkers,
+    missingFromVcf: bedMarkerNames.filter((m) => !vcfMarkerSet.has(m)),
+    missingFromBed: vcfMarkers.filter((m) => !bedMarkerSet.has(m)),
   };
 }

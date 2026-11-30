@@ -47,7 +47,7 @@ class ErrorBoundary extends Component<Props, State> {
           }}
         >
           <h2>Something went wrong</h2>
-          <p>An error occurred while rendering this component. The error has been reported to our team.</p>
+          <p>An error occurred while rendering this component.</p>
           <button
             onClick={() => this.setState({ hasError: false, error: undefined })}
             style={{

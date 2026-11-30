@@ -2,7 +2,6 @@ import { useCallback } from "react";
 import {
   captureErrorRenderer,
   captureMessageRenderer,
-  setUserContextRenderer,
   setTagContextRenderer,
   setExtraContextRenderer,
 } from "../lib/sentry-renderer";
@@ -19,10 +18,6 @@ export function useSentry() {
     []
   );
 
-  const setUser = useCallback((user: { id?: string; email?: string; username?: string }) => {
-    setUserContextRenderer(user);
-  }, []);
-
   const setTag = useCallback((key: string, value: string) => {
     setTagContextRenderer(key, value);
   }, []);
@@ -34,7 +29,6 @@ export function useSentry() {
   return {
     captureError,
     captureMessage,
-    setUser,
     setTag,
     setExtra,
   };

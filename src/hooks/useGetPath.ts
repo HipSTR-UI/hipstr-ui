@@ -1,13 +1,15 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
-export const useGetPath = (name: string) => {
-  const [path, setPath] = useState("");
+export const useGetPath = (name: "temp") => {
+  const [value, setValue] = useState("");
 
-  useState(() => {
+  useEffect(() => {
+    if (name !== "temp") return;
     (async () => {
-      setPath(await electron.getPath(name));
+      const info = await electron.getPlatformInfo();
+      setValue(info.tempPath);
     })();
-  });
+  }, [name]);
 
-  return path;
+  return value;
 };

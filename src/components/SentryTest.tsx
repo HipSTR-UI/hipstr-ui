@@ -3,7 +3,7 @@ import { Button, VStack, Text, useToast } from "@chakra-ui/react";
 import { useSentry } from "../hooks/useSentry";
 
 export const SentryTest: React.FC = () => {
-  const { captureError, captureMessage, setUser, setTag } = useSentry();
+  const { captureError, captureMessage, setTag } = useSentry();
   const toast = useToast();
 
   const testErrorCapture = () => {
@@ -17,7 +17,7 @@ export const SentryTest: React.FC = () => {
       });
       toast({
         title: "Error captured",
-        description: "Check your Sentry dashboard for the error",
+        description: "Check your Sentry dashboard if telemetry is enabled",
         status: "success",
         duration: 3000,
       });
@@ -28,21 +28,7 @@ export const SentryTest: React.FC = () => {
     captureMessage("This is a test message for Sentry", "info");
     toast({
       title: "Message captured",
-      description: "Check your Sentry dashboard for the message",
-      status: "success",
-      duration: 3000,
-    });
-  };
-
-  const testUserContext = () => {
-    setUser({
-      id: "test-user-123",
-      email: "test@example.com",
-      username: "testuser",
-    });
-    toast({
-      title: "User context set",
-      description: "User information has been set for Sentry",
+      description: "Check your Sentry dashboard if telemetry is enabled",
       status: "success",
       duration: 3000,
     });
@@ -60,7 +46,6 @@ export const SentryTest: React.FC = () => {
   };
 
   const testUnhandledError = () => {
-    // This will trigger the error boundary
     throw new Error("This is an unhandled error for testing");
   };
 
@@ -70,7 +55,7 @@ export const SentryTest: React.FC = () => {
         Sentry Test Component
       </Text>
       <Text fontSize="sm" color="gray.600">
-        Use these buttons to test Sentry error tracking
+        Use these buttons to test Sentry error tracking (only active when opt-in telemetry is enabled)
       </Text>
 
       <Button onClick={testErrorCapture} colorScheme="red">
@@ -79,10 +64,6 @@ export const SentryTest: React.FC = () => {
 
       <Button onClick={testMessageCapture} colorScheme="blue">
         Test Message Capture
-      </Button>
-
-      <Button onClick={testUserContext} colorScheme="green">
-        Test User Context
       </Button>
 
       <Button onClick={testTags} colorScheme="purple">

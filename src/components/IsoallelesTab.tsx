@@ -17,15 +17,16 @@ import {
 } from "@chakra-ui/react";
 import { FC, useMemo, useState } from "react";
 import { FileParameter } from "src/components/FileParameter";
-import { useAtom } from "jotai";
+import { useAtom, useAtomValue } from "jotai";
 import { bedAtom, vcfPathAtom } from "src/jotai/execute";
+import { osAtom } from "src/jotai/os";
 import { getSamplesAndMarkersMap, SampleValues } from "src/lib/vcf";
 import { getMarkersMap, Marker, parseBed } from "src/lib/bed";
 import { useReactTable, getCoreRowModel, flexRender, getPaginationRowModel } from "@tanstack/react-table";
-import { utils as xlsxUtils, writeFile } from "xlsx";
 import { useTranslation } from "react-i18next";
+import { buildResultsExcelBuffer, ExcelProvenance } from "src/lib/excel";
 
-export const IsoallelesTab: FC<{ onFinish: () => void }> = ({ onFinish }) => {
+export const IsoallelesTab: FC<{ onFinish: () => void }> = () => {
   const [vcfPath, setVcfPath] = useAtom(vcfPathAtom);
   const [bedPath] = useAtom(bedAtom);
   const toast = useToast();
@@ -33,6 +34,8 @@ export const IsoallelesTab: FC<{ onFinish: () => void }> = ({ onFinish }) => {
   const [markerSamplesMap, setMarkerSamplesMap] = useState<{
     [sampleId: string]: { [markerId: string]: SampleValues };
   }>({});
+  const [provenance, setProvenance] = useState<ExcelProvenance | null>(null);
+  const os = useAtomValue(osAtom);
   const { t } = useTranslation();
 
   return (
@@ -54,7 +57,7 @@ export const IsoallelesTab: FC<{ onFinish: () => void }> = ({ onFinish }) => {
 
       <Button
         size="sm"
-        disabled={!vcfPath}
+        isDisabled={!vcfPath || !bedPath}
         onClick={async () => {
           if (!vcfPath) {
             toast({
@@ -62,33 +65,47 @@ export const IsoallelesTab: FC<{ onFinish: () => void }> = ({ onFinish }) => {
               status: "error",
             });
             return;
-          } else if (vcfPath.endsWith(".gz")) {
-            const result = await electron.extractGz(vcfPath);
-            if (result !== true) {
-              console.error(result);
-              toast({
-                title: t("errorExtractingVcfFile"),
-                description: result.toString(),
-                status: "error",
-              });
+          }
+          try {
+            const [bedContent, bedSha256, vcfData] = await Promise.all([
+              electron.readTextFile(bedPath),
+              electron.getFileSha256(bedPath),
+              electron.readVcfFile(vcfPath),
+            ]);
+            const parsedMarkers = parseBed(bedContent);
+            setMarkers(parsedMarkers);
+            const markersMap = getMarkersMap(parsedMarkers);
+            const result = getSamplesAndMarkersMap(vcfData.content, markersMap);
+            if (!result) {
               return;
             }
+            setMarkerSamplesMap(result.markerSamplesMap);
+            setProvenance({
+              appVersion: os.version,
+              bedPath,
+              bedSha256,
+              bedLoci: parsedMarkers.map((m) => m.name),
+              vcfPath,
+              vcfSha256: vcfData.sha256,
+              vcfLoci: result.vcfMarkers,
+              missingFromVcf: result.missingFromVcf,
+              vcfMeta: result.vcfMeta,
+            });
+          } catch (err) {
+            console.error(err);
+            toast({
+              title: t("errorExtractingVcfFile"),
+              description: err instanceof Error ? err.message : String(err),
+              status: "error",
+            });
           }
-          const bedContent = await electron.fs("readFileSync", [bedPath, { encoding: "utf8", flag: "r" }]);
-          const markers = parseBed(bedContent);
-          setMarkers(markers);
-          const markersMap = getMarkersMap(markers);
-          const vcfContent = await electron.fs("readFileSync", [
-            vcfPath.replace(".gz", ""),
-            { encoding: "utf8", flag: "r" },
-          ]);
-          const result = getSamplesAndMarkersMap(vcfContent, markersMap);
-          setMarkerSamplesMap(result.markerSamplesMap);
         }}
       >
         {t("start")}
       </Button>
-      {markerSamplesMap && <ResultsTable markers={markers} markerSamplesMap={markerSamplesMap} />}
+      {markerSamplesMap && Object.keys(markerSamplesMap).length > 0 && (
+        <ResultsTable markers={markers} markerSamplesMap={markerSamplesMap} provenance={provenance} />
+      )}
     </VStack>
   );
 };
@@ -104,20 +121,15 @@ const LEFT_ALIGN_COLUMNS = ["seq1", "seq2"];
 
 const ResultsTable: FC<{
   markers: Marker[];
-  markerSamplesMap: { [markerId: string]: { [sampleId: string]: SampleValues } };
-}> = ({ markers: markersFromProps, markerSamplesMap }) => {
+  markerSamplesMap: { [sampleId: string]: { [markerId: string]: SampleValues } };
+  provenance: ExcelProvenance | null;
+}> = ({ markers: markersFromProps, markerSamplesMap, provenance }) => {
   const [markerSearchTerm, setMarkerSearchTerm] = useState("");
   const [sampleSearchTerm, setSampleSearchTerm] = useState("");
   const [selectedColumns, setSelectedColumns] = useState<string[]>([
-    // "gt",
-    // "gb",
-    // "q",
-    // "pq",
     "ref",
-    // "period",
     "allele1",
     "allele2",
-    // "dp",
     "seq1",
     "seq2",
   ]);
@@ -127,75 +139,65 @@ const ResultsTable: FC<{
 
   const { markers, data, isoallelesList } = useMemo(() => {
     const isoallelesList: string[] = [];
-    // Get unique markers
     const markerSet = new Set<string>();
-    Object.entries(markerSamplesMap).forEach(([_, markers]) => {
-      Object.keys(markers).forEach((marker) => markerSet.add(marker));
+    Object.values(markerSamplesMap).forEach((sampleMarkers) => {
+      Object.keys(sampleMarkers).forEach((marker) => markerSet.add(marker));
     });
     const markers = Array.from(markerSet).filter((marker) =>
       marker.toLowerCase().includes(markerSearchTerm.toLowerCase())
     );
 
-    // Transform data to have samples as rows and markers as columns
-    const rows: any[] = [];
+    const rows: Record<string, any>[] = [];
     Object.entries(markerSamplesMap).forEach(([sample, markerValues]) => {
       const marker = markerSearchTerm;
-      // Skip if sample doesn't match search term
       if (!marker || !sample.toLowerCase().includes(sampleSearchTerm.toLowerCase())) {
         return;
       }
-      const mk = Object.values(markersFromProps).find((m) => m.name === marker);
+      const mk = markersFromProps.find((m) => m.name === marker);
       const values = markerValues[marker];
       if (
-        !markerValues[marker] ||
-        ((markerValues[marker].seq1 === values.ref || markerValues[marker].allele1 !== mk?.refAllele) &&
-          (markerValues[marker].seq2 === values.ref || markerValues[marker].allele2 !== mk?.refAllele))
+        !values ||
+        ((values.seq1 === values.ref || values.allele1 !== mk?.refAllele) &&
+          (values.seq2 === values.ref || values.allele2 !== mk?.refAllele))
       ) {
         return;
       }
 
-      const row: any = { sample };
-      if (values) {
-        if (values.allele1 === mk?.refAllele && values.seq1 !== values.ref && !isoallelesList.includes(values.seq1)) {
-          isoallelesList.push(values.seq1);
-        }
-        const isoalleleIndex1 = isoallelesList.indexOf(values.seq1);
-        if (values.allele2 === mk?.refAllele && values.seq2 !== values.ref && !isoallelesList.includes(values.seq2)) {
-          isoallelesList.push(values.seq2);
-        }
-        const isoalleleIndex2 = isoallelesList.indexOf(values.seq2);
-        if (selectedColumns.includes("gt")) {
-          const [gt1, gt2] = values.gt?.split("|") || ["", ""];
-          row[`${marker}_gt1`] = gt1;
-          row[`${marker}_gt2`] = gt2;
-        }
-        if (selectedColumns.includes("gb")) {
-          const [gb1, gb2] = values.gb?.split("|") || ["", ""];
-          row[`${marker}_gb1`] = gb1;
-          row[`${marker}_gb2`] = gb2;
-        }
-        if (selectedColumns.includes("q")) row[`${marker}_q`] = values.q;
-        if (selectedColumns.includes("pq")) row[`${marker}_pq`] = values.pq;
-        if (selectedColumns.includes("ref")) row[`${marker}_ref`] = mk?.refAllele;
-        if (selectedColumns.includes("period")) row[`${marker}_period`] = mk?.period;
-        if (selectedColumns.includes("allele1"))
-          row[`${marker}_allele1`] = values.allele1 + getLetterFromIndex(isoalleleIndex1);
-        if (selectedColumns.includes("allele2"))
-          row[`${marker}_allele2`] = values.allele2 + getLetterFromIndex(isoalleleIndex2);
-        if (selectedColumns.includes("dp")) row[`${marker}_dp`] = values.dp;
-
-        // Add alt column that shows alt or ref sequence based on GT value
-        if (selectedColumns.includes("seq1")) {
-          row[`${marker}_seq1`] = values.seq1;
-        }
-        if (selectedColumns.includes("seq2")) {
-          row[`${marker}_seq2`] = values.seq2;
-        }
+      const row: Record<string, any> = { sample };
+      if (values.allele1 === mk?.refAllele && values.seq1 !== values.ref && !isoallelesList.includes(values.seq1)) {
+        isoallelesList.push(values.seq1);
       }
+      const isoalleleIndex1 = isoallelesList.indexOf(values.seq1);
+      if (values.allele2 === mk?.refAllele && values.seq2 !== values.ref && !isoallelesList.includes(values.seq2)) {
+        isoallelesList.push(values.seq2);
+      }
+      const isoalleleIndex2 = isoallelesList.indexOf(values.seq2);
+      if (selectedColumns.includes("gt")) {
+        const [gt1, gt2] = values.gt?.split("|") || ["", ""];
+        row[`${marker}_gt1`] = gt1;
+        row[`${marker}_gt2`] = gt2;
+      }
+      if (selectedColumns.includes("gb")) {
+        const [gb1, gb2] = values.gb?.split("|") || ["", ""];
+        row[`${marker}_gb1`] = gb1;
+        row[`${marker}_gb2`] = gb2;
+      }
+      if (selectedColumns.includes("q")) row[`${marker}_q`] = values.q;
+      if (selectedColumns.includes("pq")) row[`${marker}_pq`] = values.pq;
+      if (selectedColumns.includes("ref")) row[`${marker}_ref`] = mk?.refAllele;
+      if (selectedColumns.includes("period")) row[`${marker}_period`] = mk?.period;
+      if (selectedColumns.includes("allele1"))
+        row[`${marker}_allele1`] = values.allele1 + getLetterFromIndex(isoalleleIndex1);
+      if (selectedColumns.includes("allele2"))
+        row[`${marker}_allele2`] = values.allele2 + getLetterFromIndex(isoalleleIndex2);
+      if (selectedColumns.includes("dp")) row[`${marker}_dp`] = values.dp;
+      if (selectedColumns.includes("seq1")) row[`${marker}_seq1`] = values.seq1;
+      if (selectedColumns.includes("seq2")) row[`${marker}_seq2`] = values.seq2;
+
       rows.push(row);
     });
     return { markers, data: rows, isoallelesList };
-  }, [markerSamplesMap, markerSearchTerm, sampleSearchTerm, selectedColumns]);
+  }, [markersFromProps, markerSamplesMap, markerSearchTerm, sampleSearchTerm, selectedColumns]);
 
   const columns = useMemo(() => {
     const cols: any[] = [
@@ -233,7 +235,7 @@ const ResultsTable: FC<{
     });
 
     return cols;
-  }, [markers, selectedColumns]);
+  }, [markers, selectedColumns, t]);
 
   const table = useReactTable({
     data,
@@ -259,35 +261,55 @@ const ResultsTable: FC<{
   });
 
   const handleExportToExcel = async () => {
-    const worksheet = xlsxUtils.json_to_sheet([]);
-    // Create first row with marker names
-    const firstRow = [""];
-    let colIndex = 1; // Start after sample column
-    markers.forEach((marker) => {
-      // Add marker name as first cell in the group
-      firstRow[colIndex] = marker;
-      // Fill remaining columns in group with empty strings
-      const extraCols = (selectedColumns.includes("gt") ? 1 : 0) + (selectedColumns.includes("gb") ? 1 : 0);
-      for (let i = 1; i < selectedColumns.length + extraCols; i++) {
-        firstRow[colIndex + i] = "";
-      }
-      colIndex += selectedColumns.length + extraCols;
+    const buffer = await buildResultsExcelBuffer({
+      sheetName: t("results"),
+      sampleHeader: t("sample"),
+      markers,
+      getSubColumns: (marker) => {
+        const cols: { accessorKey: string; header: string }[] = [];
+        for (const key of selectedColumns) {
+          if (key === "gt") {
+            cols.push({ accessorKey: `${marker}_gt1`, header: t("gt1") });
+            cols.push({ accessorKey: `${marker}_gt2`, header: t("gt2") });
+          } else if (key === "gb") {
+            cols.push({ accessorKey: `${marker}_gb1`, header: t("gb1") });
+            cols.push({ accessorKey: `${marker}_gb2`, header: t("gb2") });
+          } else if (key === "q") {
+            cols.push({ accessorKey: `${marker}_q`, header: t("q") });
+          } else if (key === "pq") {
+            cols.push({ accessorKey: `${marker}_pq`, header: t("pq") });
+          } else if (key === "ref") {
+            cols.push({ accessorKey: `${marker}_ref`, header: t("refAllele") });
+          } else if (key === "period") {
+            cols.push({ accessorKey: `${marker}_period`, header: t("period") });
+          } else if (key === "allele1") {
+            cols.push({ accessorKey: `${marker}_allele1`, header: t("allele1") });
+          } else if (key === "allele2") {
+            cols.push({ accessorKey: `${marker}_allele2`, header: t("allele2") });
+          } else if (key === "dp") {
+            cols.push({ accessorKey: `${marker}_dp`, header: t("dp") });
+          } else if (key === "seq1") {
+            cols.push({ accessorKey: `${marker}_seq1`, header: t("seq1") });
+          } else if (key === "seq2") {
+            cols.push({ accessorKey: `${marker}_seq2`, header: t("seq2") });
+          }
+        }
+        return cols;
+      },
+      rows: data,
+      provenance: provenance ?? {
+        appVersion: "unknown",
+        bedPath: "",
+        bedSha256: "",
+        bedLoci: markersFromProps.map((m) => m.name),
+        vcfPath: "",
+        vcfSha256: "",
+        vcfLoci: markers,
+        missingFromVcf: [],
+      },
     });
-    xlsxUtils.sheet_add_json(worksheet, [firstRow], { skipHeader: true });
-    xlsxUtils.sheet_add_json(worksheet, data, { origin: 1 });
-    // Replace second row with column names
-    const secondRow = [t("sample")];
-    markers.forEach(() => {
-      // Grab the first marker column and use the subcolumns
-      columns[1].columns.forEach((col: { header: string }) => {
-        secondRow.push(col.header);
-      });
-    });
-    xlsxUtils.sheet_add_json(worksheet, [secondRow], { skipHeader: true, origin: "A2" });
 
-    const workbook = xlsxUtils.book_new();
-    xlsxUtils.book_append_sheet(workbook, worksheet, t("results"));
-    writeFile(workbook, "results.xlsx");
+    await electron.saveExcelFile({ data: buffer, defaultPath: "isoalleles.xlsx" });
   };
 
   const marker = markersFromProps.find((m) => m.name === markerSearchTerm);
@@ -309,9 +331,9 @@ const ResultsTable: FC<{
             onChange={(e) => setMarkerSearchTerm(e.target.value)}
             color={!markerSearchTerm ? "red.500" : ""}
           >
-            {markersFromProps.map((marker) => (
-              <option key={marker.name} value={marker.name}>
-                {marker.name}
+            {markersFromProps.map((m) => (
+              <option key={m.name} value={m.name}>
+                {m.name}
               </option>
             ))}
           </Select>

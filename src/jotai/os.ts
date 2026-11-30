@@ -1,14 +1,9 @@
 import { atomWithDefault } from "jotai/utils";
+import type { PlatformInfo } from "src/preload";
 
 /**
- * Atom for storing arch and platform.
+ * Atom for storing platform, architecture, and runtime paths.
  */
-export const osAtom = atomWithDefault<
-  Promise<{ arch: string; platform: string; resourcesPath: string; dirName: string }>
->(async () => {
-  const arch = await electron.os("arch");
-  const platform = await electron.os("platform");
-  const resourcesPath = await electron.process("resourcesPath");
-  const dirName = await electron.dirName();
-  return { resourcesPath, arch, platform, dirName };
+export const osAtom = atomWithDefault<Promise<PlatformInfo>>(async () => {
+  return await electron.getPlatformInfo();
 });

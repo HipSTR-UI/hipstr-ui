@@ -87,5 +87,7 @@
   "pqDesc": "Posterior probability of the phased genotype reported by HipSTR.",
   "dpDesc": "Total locus-level sequencing depth reported by HipSTR.",
   "periodDesc": "Length (in base pairs) of the STR repeat motif (e.g., 4 for tetranucleotides).",
-  "refDesc": "Reference allele sequence defined in the FASTA genome used for alignment (e.g., GRCh38). Used as baseline for computing relative allele differences."
+  "refDesc": "Reference allele sequence defined in the FASTA genome used for alignment (e.g., GRCh38). Used as baseline for computing relative allele differences.",
+  "crashReporting": "Crash reporting",
+  "crashReportingTooltip": "Send scrubbed error reports (no file paths or sample data). Uncheck to disable for offline/casework use."
 }

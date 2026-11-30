@@ -8,18 +8,26 @@ export type Marker = {
 };
 
 export function parseBed(bedContent: string): Marker[] {
-  const lines = bedContent.split("\n");
-  const markers = lines.map((line) => {
+  const lines = bedContent.split(/\r?\n/);
+  const markers: Marker[] = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith("track") || line.startsWith("browser")) {
+      continue;
+    }
     const [chrom, start, end, period, refAllele, name] = line.split("\t");
-    return {
+    if (!chrom || !name) {
+      continue;
+    }
+    markers.push({
       chrom,
       start: parseInt(start, 10),
       end: parseInt(end, 10),
       period: parseInt(period, 10),
       refAllele: parseInt(refAllele, 10),
-      name,
-    };
-  });
+      name: name.trim(),
+    });
+  }
   return markers;
 }
 
