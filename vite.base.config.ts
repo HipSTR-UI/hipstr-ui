@@ -1,15 +1,20 @@
 import { builtinModules } from "node:module";
 import type { AddressInfo } from "node:net";
 import type { ConfigEnv, Plugin, UserConfig } from "vite";
-import pkg from "./package.json";
 import path from "path";
 
 export const builtins = ["electron", ...builtinModules.map((m) => [m, `node:${m}`]).flat()];
 
-export const external = [
-  ...builtins,
-  ...Object.keys("dependencies" in pkg ? (pkg.dependencies as Record<string, unknown>) : {}),
-];
+// Only Electron and Node builtins may stay external.
+//
+// Everything listed in `dependencies` MUST be bundled into the main/preload
+// output. Since @electron-forge/plugin-vite v7.4 the packager no longer copies
+// node_modules into the packaged app: `packagerConfig.ignore` keeps only the
+// `.vite` folder, and the `packageAfterCopy` hook that used to copy production
+// dependencies back in was removed. An externalised npm module therefore has
+// nothing to resolve to at runtime, and the main process dies with
+// MODULE_NOT_FOUND before it ever gets to create a BrowserWindow.
+export const external = [...builtins];
 
 export function getBuildConfig(env: ConfigEnv<"build">): UserConfig {
   const { root, mode, command } = env;

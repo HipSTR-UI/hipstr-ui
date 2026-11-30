@@ -13,12 +13,13 @@ import os from "os";
 import process from "process";
 import child_process from "child_process";
 import crypto from "node:crypto";
+import squirrelStartup from "electron-squirrel-startup";
 import fs from "node:fs";
 import zlib from "node:zlib";
 import { SUPPORTED_PLATFORM_ARCHS } from "src/constants/global";
 import { parameters as HIPSTR_PARAMETERS } from "src/constants/parameters";
 import { initSentryMain, setSentryMainEnabled, captureErrorMain, flushSentryMain } from "./lib/sentry-main";
-import { setupMainProcessErrorHandlers } from "./lib/globalErrorHandler";
+import { setupMainProcessErrorHandlers } from "./lib/mainErrorHandler";
 
 // ---- Settings persistence (telemetry enabled by default; user can disable) ----
 
@@ -59,7 +60,7 @@ initSentryMain(initialSettings.telemetryEnabled);
 setupMainProcessErrorHandlers();
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
-if (require("electron-squirrel-startup")) {
+if (squirrelStartup) {
   app.quit();
 }
 

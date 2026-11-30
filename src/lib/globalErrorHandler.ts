@@ -32,14 +32,3 @@ export function setupGlobalErrorHandlers() {
     }
   });
 }
-
-// Setup error handlers for the main process
-export function setupMainProcessErrorHandlers() {
-  process.on("uncaughtException", (error) => {
-    console.error("Uncaught exception:", error);
-  });
-
-  process.on("unhandledRejection", (reason) => {
-    console.error("Unhandled promise rejection:", reason);
-  });
-}
